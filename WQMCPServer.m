@@ -380,6 +380,9 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     dispatch_queue_t _workQueue;
     NSMutableArray<NSString *> *_recentLogs;
     AVAudioPlayer *_keepAlivePlayer;
+    NSTimer *_keepAliveTimer;
+    NSTimeInterval _keepAliveDeadline;
+    BOOL _keepAliveExpired;
     BOOL _running;
     uint16_t _port;
     NSUInteger _requestCount;
@@ -404,6 +407,8 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
                                                    name:AVAudioSessionInterruptionNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidEnterBackground:)
                                                    name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidBecomeActive:)
+                                                   name:UIApplicationDidBecomeActiveNotification object:nil];
     }
     return self;
 }
@@ -468,7 +473,10 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
         _running = YES;
         [self appendLog:[NSString stringWithFormat:@"listening on %@", self.endpointURL]];
     }
-    if (wq_mcp_keepalive_enabled()) [self startKeepAlive];
+    if (wq_mcp_keepalive_enabled()) {
+        [self resetKeepAliveWindow];
+        [self startKeepAlive];
+    }
     return YES;
 }
 
@@ -744,6 +752,7 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     server[@"requests"] = @(self.requestCount);
     server[@"startedAt"] = self.startedAt ? WQMCPISOString(self.startedAt) : NSNull.null;
     server[@"keepAlive"] = @(wq_mcp_keepalive_enabled());
+    server[@"keepAliveRemaining"] = @(WQMCPKeepAliveRemaining());
     out[@"server"] = server;
 
     WQAccessRoute route = wq_access_route();
@@ -1191,6 +1200,13 @@ static unsigned long long WQMCPMeasureFolder(NSString *rootPath, NSUInteger *vis
 
 #pragma mark Background keep-alive (silent audio)
 
+/// The silent-audio keep-alive stops automatically after this many seconds so
+/// WQ Files does not stay alive in the background forever. Reopening the app
+/// starts a new window.
+static NSTimeInterval const kWQMCPKeepAliveWindow = 600;
+
+static NSInteger WQMCPKeepAliveRemaining(void);
+
 static NSData *WQMCPMakeSilentWAV(void)
 {
     const uint32_t sampleRate = 8000, channels = 1, bits = 16;
@@ -1224,7 +1240,7 @@ static NSData *WQMCPMakeSilentWAV(void)
 - (void)startKeepAlive
 {
     @synchronized (self) {
-        if (_keepAlivePlayer) return;
+        if (_keepAlivePlayer || _keepAliveExpired) return;
         NSError *error = nil;
         AVAudioSession *session = AVAudioSession.sharedInstance;
         [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
@@ -1241,6 +1257,17 @@ static NSData *WQMCPMakeSilentWAV(void)
             return;
         }
         _keepAlivePlayer = player;
+        if (_keepAliveDeadline <= 0) {
+            _keepAliveDeadline = NSDate.date.timeIntervalSince1970 + kWQMCPKeepAliveWindow;
+        }
+        if (!_keepAliveTimer) {
+            __weak typeof(self) weakSelf = self;
+            NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *__unused t) {
+                [weakSelf keepAliveTick];
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+            _keepAliveTimer = timer;
+        }
         [self appendLog:@"background keep-alive started"];
     }
 }
@@ -1248,10 +1275,14 @@ static NSData *WQMCPMakeSilentWAV(void)
 - (void)stopKeepAlive
 {
     AVAudioPlayer *player = nil;
+    NSTimer *timer = nil;
     @synchronized (self) {
         player = _keepAlivePlayer;
         _keepAlivePlayer = nil;
+        timer = _keepAliveTimer;
+        _keepAliveTimer = nil;
     }
+    [timer invalidate];
     if (!player) return;
     [player stop];
     NSError *error = nil;
@@ -1259,9 +1290,45 @@ static NSData *WQMCPMakeSilentWAV(void)
     [self appendLog:@"background keep-alive stopped"];
 }
 
+- (void)resetKeepAliveWindow
+{
+    NSTimeInterval deadline = NSDate.date.timeIntervalSince1970 + kWQMCPKeepAliveWindow;
+    @synchronized (self) {
+        _keepAliveExpired = NO;
+        _keepAliveDeadline = deadline;
+    }
+}
+
+- (void)keepAliveTick
+{
+    NSTimeInterval deadline = 0;
+    @synchronized (self) { deadline = _keepAliveDeadline; }
+    if (deadline <= 0) return;
+    if (NSDate.date.timeIntervalSince1970 < deadline) return;
+    @synchronized (self) {
+        _keepAliveExpired = YES;
+        _keepAliveDeadline = 0;
+    }
+    [self appendLog:@"keep-alive window elapsed; stopping background audio"];
+    [self stopKeepAlive];
+}
+
+- (NSInteger)keepAliveRemainingSeconds
+{
+    NSTimeInterval deadline = 0;
+    @synchronized (self) {
+        if (_keepAliveExpired || !_keepAlivePlayer) return -1;
+        deadline = _keepAliveDeadline;
+    }
+    if (deadline <= 0) return -1;
+    NSInteger left = (NSInteger)(deadline - NSDate.date.timeIntervalSince1970);
+    return left > 0 ? left : 0;
+}
+
 - (void)applyKeepAlivePreference
 {
     if (self.isRunning && wq_mcp_keepalive_enabled()) {
+        [self resetKeepAliveWindow];
         dispatch_async(dispatch_get_main_queue(), ^{ [self startKeepAlive]; });
     } else {
         [self stopKeepAlive];
@@ -1288,7 +1355,19 @@ static NSData *WQMCPMakeSilentWAV(void)
     dispatch_async(dispatch_get_main_queue(), ^{ [self startKeepAlive]; });
 }
 
+- (void)applicationDidBecomeActive:(NSNotification *)__unused note
+{
+    if (!self.isRunning || !wq_mcp_keepalive_enabled()) return;
+    [self resetKeepAliveWindow];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self startKeepAlive]; });
+}
+
 @end
+
+static NSInteger WQMCPKeepAliveRemaining(void)
+{
+    return [WQMCPServer.sharedServer keepAliveRemainingSeconds];
+}
 
 void wq_mcp_set_keepalive_enabled(BOOL enabled)
 {
@@ -1384,7 +1463,7 @@ void wq_mcp_autostart_if_needed(void)
     if (section == 1)
         return WQLocalized(@"Every request needs this Bearer token. Keep it secret.");
     if (section == 2)
-        return WQLocalized(@"Keep Running in Background plays silence through the audio session so iOS does not suspend WQ Files when you switch to another app. This uses a little battery.");
+        return WQLocalized(@"Keep Running in Background plays silence through the audio session so iOS does not suspend WQ Files when you switch to another app. It stops on its own 10 minutes after WQ Files was last opened, so the app does not stay alive forever; open WQ Files again for a new 10-minute window.");
     return nil;
 }
 
