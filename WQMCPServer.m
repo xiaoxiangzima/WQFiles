@@ -1463,7 +1463,7 @@ void wq_mcp_autostart_if_needed(void)
     if (section == 1)
         return WQLocalized(@"Every request needs this Bearer token. Keep it secret.");
     if (section == 2)
-        return WQLocalized(@"Keep Running in Background plays silence through the audio session so iOS does not suspend WQ Files when you switch to another app. It stops on its own 10 minutes after WQ Files was last opened, so the app does not stay alive forever; open WQ Files again for a new 10-minute window.");
+        return WQLocalized(@"Keep Running in Background plays silence through the audio session so iOS does not suspend WQ Files when you switch to another app. This uses a little battery.");
     return nil;
 }
 
