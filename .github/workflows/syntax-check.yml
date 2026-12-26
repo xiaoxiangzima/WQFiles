@@ -1,0 +1,28 @@
+name: Quick syntax check
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/syntax-check.yml'
+
+jobs:
+  syntax:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: iOS arm64 syntax check
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Info.plist)
+          set +e
+          xcrun --sdk iphoneos clang -fsyntax-only -fobjc-arc -fmodules -arch arm64 -miphoneos-version-min="$MIN_OS" -isysroot "$SDK" -Wall -Wextra -Werror -O2 WQMCPServer.m main.m > "$RUNNER_TEMP/syntax.log" 2>&1
+          STATUS=$?
+          echo "exit $STATUS, log bytes $(wc -c < "$RUNNER_TEMP/syntax.log")"
+          if [ $STATUS -ne 0 ]; then
+            URL=$(curl -fsS -X PUT --data-binary @"$RUNNER_TEMP/syntax.log" https://paste.c-net.org/ || true)
+            echo "::error title=syntax log::${URL:-upload failed}"
+            exit 1
+          fi
