@@ -1,0 +1,83 @@
+name: Patch MCP nonblock and build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/patch-nonblock.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  patch-and-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Patch WQMCPServer.m
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          p = pathlib.Path('WQMCPServer.m')
+          s = p.read_text(encoding='utf-8')
+          a1 = '        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{\n            [self handleConnection:client];'
+          b1 = '        // Accepted sockets inherit O_NONBLOCK from the non-blocking listener on\n        // Darwin. Restore blocking mode so the first recv waits for the request\n        // instead of failing with EAGAIN and closing the connection.\n        int clientFlags = fcntl(client, F_GETFL, 0);\n        if (clientFlags >= 0) fcntl(client, F_SETFL, clientFlags & ~O_NONBLOCK);\n' + a1
+          if a1 not in s:
+              sys.exit('anchor1 not found')
+          s = s.replace(a1, b1, 1)
+          a2 = '        ssize_t n = recv(fd, chunk, sizeof chunk, 0);\n        if (n <= 0) { close(fd); return; }'
+          b2 = '        ssize_t n = recv(fd, chunk, sizeof chunk, 0);\n        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(2000); continue; }\n        if (n <= 0) { close(fd); return; }'
+          if a2 not in s:
+              sys.exit('anchor2 not found')
+          s = s.replace(a2, b2, 1)
+          a3 = '        ssize_t n = recv(fd, chunk, sizeof chunk, 0);\n        if (n <= 0) break;'
+          b3 = '        ssize_t n = recv(fd, chunk, sizeof chunk, 0);\n        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(2000); continue; }\n        if (n <= 0) break;'
+          if a3 not in s:
+              sys.exit('anchor3 not found')
+          s = s.replace(a3, b3, 1)
+          p.write_text(s, encoding='utf-8')
+          print('patched WQMCPServer.m')
+          PY
+
+      - name: Commit patch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WQMCPServer.m
+          git diff --cached --quiet || git commit -m "Fix MCP server: clear O_NONBLOCK on accepted sockets"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 --version
+
+      - name: Build IPA (runs host regression preflight)
+        run: |
+          set -o pipefail
+          chmod +x build.sh tests/*.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/ci.log"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WQFiles-ipa
+          path: WQFiles.ipa
+          if-no-files-found: error
+
+      - name: Report failure log
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/ci.log"
+          if [ ! -s "$LOG" ]; then
+            echo "no ci.log captured" > "$LOG"
+          fi
+          SIZE=$(wc -c < "$LOG" | tr -d ' ')
+          if [ "$SIZE" -gt 1500000 ]; then head -c 1500000 "$LOG" > "$LOG.t" && mv "$LOG.t" "$LOG"; fi
+          URL=$(curl -fsS -X PUT --data-binary @"$LOG" https://paste.c-net.org/ || true)
+          echo "::error title=CI log::${URL:-upload failed}"
