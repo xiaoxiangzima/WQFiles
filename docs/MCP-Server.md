@@ -1,8 +1,9 @@
-# Local read-only MCP server
+# Local MCP server
 
-This fork adds a **read-only, loopback-only MCP (Model Context Protocol) server**
-to WQ Files, so an AI client on the same device can inspect the iOS file system
-through the app's existing `worse_query` / `hotd0g` access.
+This fork adds a **loopback-only MCP (Model Context Protocol) server** to WQ
+Files, so an AI client on the same device can inspect the iOS file system
+through the app's existing `worse_query` / `hotd0g` access, and (optionally)
+clean app caches with the app's own cache cleaner logic.
 
 ## Behaviour
 
@@ -12,7 +13,10 @@ through the app's existing `worse_query` / `hotd0g` access.
   first use, kept in the keychain (with an NSUserDefaults fallback for signers
   without the keychain entitlement) and can be copied or regenerated in the
   settings screen.
-- Read-only: no tool writes, deletes, renames, moves, installs or changes settings.
+- File tools are read-only: they never write, delete, rename, move or install.
+- Two cleaning tools (`wq_clean_caches`, `wq_clean_all_caches`) reuse the code
+  behind the app's Shortcuts actions. They are refused unless Settings →
+  **Allow Shortcuts to Change Files** and **Allow Deleting** are both on.
 - Optional **Keep Running in Background** switch: plays silent audio
   (`UIBackgroundModes: audio`) so iOS does not suspend WQ Files while you switch
   to another app on the same iPhone. Turn it off to save battery.
@@ -29,6 +33,8 @@ through the app's existing `worse_query` / `hotd0g` access.
 | `wq_read_plist` | Parse a `.plist` and return JSON. |
 | `wq_list_apps` | Apps/containers from LaunchServices: data, bundle or app group. |
 | `wq_search` | Case-insensitive name search under a folder (symlinks not followed). |
+| `wq_clean_caches` | Clear one app's `Library/Caches` and `tmp` (needs the two switches; destructive). |
+| `wq_clean_all_caches` | Clear caches for every app and extension (excluded apps skipped; can take minutes). |
 
 ## Using it from Scripting
 
@@ -46,3 +52,6 @@ through the app's existing `worse_query` / `hotd0g` access.
   (or with the hotd0g entitlements), exactly as the upstream project describes.
 - `UIBackgroundModes: audio` is only used for the keep-alive; turn the switch off
   when the server is not needed.
+- To use the cleaning tools, turn on **Allow Shortcuts to Change Files** and
+  **Allow Deleting** in WQ Files' settings; `wq_status` reports the state as
+  `toolsCanClean`.
