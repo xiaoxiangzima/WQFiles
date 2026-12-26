@@ -1,0 +1,65 @@
+name: Import source and build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/import.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  import-and-build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download source archive
+        run: |
+          curl -fsSL "https://paste.c-net.org/ComposerUseful" -o "$RUNNER_TEMP/wqfiles.zip"
+          mkdir -p "$RUNNER_TEMP/wqsrc"
+          unzip -q -o "$RUNNER_TEMP/wqfiles.zip" -d "$RUNNER_TEMP/wqsrc"
+          ls "$RUNNER_TEMP/wqsrc" | head
+
+      - name: Copy source into the repository
+        run: |
+          rsync -a --exclude '.git' "$RUNNER_TEMP/wqsrc/" ./
+
+      - name: Commit source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Import WQFiles source with read-only MCP server"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 --version
+
+      - name: Build IPA (runs host regression preflight)
+        run: |
+          chmod +x build.sh tests/*.sh
+          set -o pipefail
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WQFiles-ipa
+          path: WQFiles.ipa
+          if-no-files-found: error
+
+      - name: Save build log on failure
+        if: failure()
+        run: |
+          cp "$RUNNER_TEMP/build.log" ci-build.log 2>/dev/null || echo "build did not reach the build step" > ci-build.log
+          git add ci-build.log
+          git commit -m "CI: build log" || true
+          git push origin "HEAD:${{ github.ref_name }}" || true
