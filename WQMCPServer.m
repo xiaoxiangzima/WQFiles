@@ -15,6 +15,7 @@
 #import "WQLaunchServices.h"
 #import "WQLocalization.h"
 #import "WQUI.h"
+#import "WQShortcuts.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <Security/Security.h>
@@ -353,6 +354,13 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
                     @"includeFiles": WQMCPBooleanProperty(@"Include files in the results (default true)."),
                     @"includeDirs": WQMCPBooleanProperty(@"Include folders in the results (default true).")},
                   @[@"path", @"query"]),
+        WQMCPTool(@"wq_clean_caches",
+                  @"Clear one app's Library/Caches and tmp folders (the same cleaning as WQ Files' Clean App Caches). Needs Settings → Allow Shortcuts to Change Files and Allow Deleting; refused otherwise. Destructive.",
+                  @{@"bundleId": WQMCPStringProperty(@"Bundle id of the app or extension, e.g. com.apple.SleepLockScreen")},
+                  @[@"bundleId"]),
+        WQMCPTool(@"wq_clean_all_caches",
+                  @"Clear Library/Caches and tmp for every app and extension (WQ Files' Clean All App Caches; Excluded Apps are skipped and WQ Files itself is never cleaned). Needs Settings → Allow Shortcuts to Change Files and Allow Deleting; refused otherwise. Destructive; can take minutes.",
+                  @{}, nil),
     ];
 }
 
@@ -711,6 +719,8 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     if ([name isEqualToString:@"wq_read_plist"]) return [self toolReadPlist:arguments];
     if ([name isEqualToString:@"wq_list_apps"]) return [self toolListApps:arguments];
     if ([name isEqualToString:@"wq_search"]) return [self toolSearch:arguments];
+    if ([name isEqualToString:@"wq_clean_caches"]) return [self toolCleanCaches:arguments];
+    if ([name isEqualToString:@"wq_clean_all_caches"]) return [self toolCleanAllCaches];
     return WQMCPToolError([NSString stringWithFormat:@"Unknown tool: %@", name]);
 }
 
@@ -732,7 +742,7 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     out[@"worseQueryAvailable"] = @(wq_worse_query_available());
     out[@"worseQuerySupportedOS"] = @(wq_worse_query_supported_os());
     out[@"appGroup"] = wq_app_group() ?: @"";
-    out[@"readOnly"] = @YES;
+    out[@"toolsCanClean"] = @(wq_shortcuts_may_change() && wq_deleting_allowed());
     out[@"toolCount"] = @(WQMCPToolList().count);
     return WQMCPToolText(out, NO);
 }
@@ -993,6 +1003,22 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     }
     return WQMCPToolText(@{@"path": path, @"query": query, @"count": @(results.count),
                            @"truncated": @(truncated), @"results": results}, NO);
+}
+
+- (NSDictionary *)toolCleanCaches:(NSDictionary *)arguments
+{
+    NSString *bundleID = [arguments[@"bundleId"] isKindOfClass:NSString.class] ? arguments[@"bundleId"] : nil;
+    if (!bundleID.length) return WQMCPToolError(@"Missing required string parameter: bundleId");
+    WQShortcutResult *result = wq_shortcut_clean_caches(bundleID);
+    if (!result.ok) return WQMCPToolError(result.message ?: @"Cleaning failed");
+    return WQMCPToolText(@{@"bundleId": bundleID, @"bytesFreed": @(result.bytes), @"container": result.path ?: @""}, NO);
+}
+
+- (NSDictionary *)toolCleanAllCaches
+{
+    WQShortcutResult *result = wq_shortcut_clean_all_caches();
+    if (!result.ok) return WQMCPToolError(result.message ?: @"Cleaning failed");
+    return WQMCPToolText(@{@"bytesFreed": @(result.bytes)}, NO);
 }
 
 #pragma mark Background keep-alive (silent audio)
