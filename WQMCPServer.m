@@ -489,6 +489,11 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
             if (errno == EINTR) continue;
             break;
         }
+        // Accepted sockets inherit O_NONBLOCK from the non-blocking listener on
+        // Darwin. Restore blocking mode so the first recv waits for the request
+        // instead of failing with EAGAIN and closing the connection.
+        int clientFlags = fcntl(client, F_GETFL, 0);
+        if (clientFlags >= 0) fcntl(client, F_SETFL, clientFlags & ~O_NONBLOCK);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             [self handleConnection:client];
         });
@@ -515,6 +520,7 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
         }
         char chunk[4096];
         ssize_t n = recv(fd, chunk, sizeof chunk, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(2000); continue; }
         if (n <= 0) { close(fd); return; }
         [buffer appendBytes:chunk length:(NSUInteger)n];
         headerRange = [buffer rangeOfData:headerMarker options:0 range:NSMakeRange(0, buffer.length)];
@@ -565,6 +571,7 @@ static NSArray<NSDictionary *> *WQMCPToolList(void)
     while (body.length < contentLength) {
         char chunk[16384];
         ssize_t n = recv(fd, chunk, sizeof chunk, 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) { usleep(2000); continue; }
         if (n <= 0) break;
         [body appendBytes:chunk length:(NSUInteger)n];
     }
